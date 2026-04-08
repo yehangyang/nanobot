@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import secrets
@@ -19,6 +20,65 @@ _ALNUM = string.ascii_letters + string.digits
 
 def _gen_tool_id() -> str:
     return "toolu_" + "".join(secrets.choice(_ALNUM) for _ in range(22))
+
+
+class _ProxyAwareSSEDecoder:
+    """SSE decoder that handles proxies which embed event type in the JSON data field.
+
+    Standard Anthropic API:
+        event: message_start
+        data: {"type": "message_start", ...}
+
+    Some proxy gateways (e.g. AWS LLM gateway) omit the ``event:`` field:
+        data: {"type": "message_start", ...}
+
+    Per the SSE spec, missing ``event:`` produces the default type ``"message"``.
+    The Anthropic SDK's ``AsyncStream`` checks ``sse.event == "message_start"`` etc.,
+    so events from these proxies are silently dropped.
+
+    This decoder detects ``sse.event == "message"`` (the SSE default) and fills in
+    the ``event`` field from the JSON ``type`` key when present.
+    """
+
+    def __init__(self) -> None:
+        from anthropic._streaming import SSEDecoder
+        self._inner = SSEDecoder()
+
+    def _fix(self, sse: Any) -> Any:
+        # Only fix events where event type is absent (None) or the SSE default ("message").
+        # Standard Anthropic API always sets explicit event: fields; proxies often omit them.
+        if sse.event is not None and sse.event != "message":
+            return sse
+        try:
+            data = json.loads(sse.data)
+            event_type = data.get("type")
+            if event_type:
+                from httpx_sse import ServerSentEvent
+                return ServerSentEvent(event=event_type, data=sse.data, id=sse.id, retry=sse.retry)
+        except Exception:
+            pass
+        return sse
+
+    def iter_bytes(self, iterator: Any) -> Any:
+        for sse in self._inner.iter_bytes(iterator):
+            yield self._fix(sse)
+
+    async def aiter_bytes(self, iterator: Any) -> Any:
+        async for sse in self._inner.aiter_bytes(iterator):
+            yield self._fix(sse)
+
+
+class _ProxyAwareAsyncAnthropic:
+    """Thin wrapper around AsyncAnthropic that injects a proxy-aware SSE decoder."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        from anthropic import AsyncAnthropic
+        self._client = AsyncAnthropic(**kwargs)
+        # Inject our decoder so SSE events from gateway proxies are parsed correctly.
+        self._client._make_sse_decoder = lambda: _ProxyAwareSSEDecoder()  # type: ignore[method-assign]
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
 
 
 class AnthropicProvider(LLMProvider):
@@ -39,8 +99,6 @@ class AnthropicProvider(LLMProvider):
         self.default_model = default_model
         self.extra_headers = extra_headers or {}
 
-        from anthropic import AsyncAnthropic
-
         client_kw: dict[str, Any] = {}
         if api_key:
             client_kw["api_key"] = api_key
@@ -50,7 +108,9 @@ class AnthropicProvider(LLMProvider):
             client_kw["default_headers"] = extra_headers
         # Keep retries centralized in LLMProvider._run_with_retry to avoid retry amplification.
         client_kw["max_retries"] = 0
-        self._client = AsyncAnthropic(**client_kw)
+        # Use proxy-aware client: injects a custom SSE decoder that handles gateway proxies
+        # which embed the event type in the JSON data field instead of the SSE event: field.
+        self._client = _ProxyAwareAsyncAnthropic(**client_kw)
 
     @classmethod
     def _handle_error(cls, e: Exception) -> LLMResponse:
@@ -554,6 +614,15 @@ class AnthropicProvider(LLMProvider):
         reasoning_effort: str | None = None,
         tool_choice: str | dict[str, Any] | None = None,
     ) -> LLMResponse:
+        # When a proxy is configured (api_base is set), some gateways reject non-streaming
+        # requests outright (e.g. AWS LLM gateway requires streaming for long operations).
+        # Fall back to the streaming path with no delta callback so the caller still
+        # receives a regular LLMResponse while the wire protocol uses SSE.
+        if self.api_base:
+            return await self.chat_stream(
+                messages, tools, model, max_tokens, temperature,
+                reasoning_effort, tool_choice, on_content_delta=None,
+            )
         kwargs = self._build_kwargs(
             messages, tools, model, max_tokens, temperature,
             reasoning_effort, tool_choice,
