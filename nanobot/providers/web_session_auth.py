@@ -1,4 +1,3 @@
-# nanobot/providers/web_session_auth.py
 from __future__ import annotations
 
 import json
@@ -27,13 +26,20 @@ class WebSessionAuth:
         path = self._path(provider)
         if not path.exists():
             return None
-        return json.loads(path.read_text())
+        try:
+            return json.loads(path.read_text())
+        except json.JSONDecodeError:
+            return None
 
     def save(self, provider: str, token: dict) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
         path = self._path(provider)
-        path.write_text(json.dumps(token))
-        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+        data = json.dumps(token)
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, data.encode())
+        finally:
+            os.close(fd)
 
     def clear(self, provider: str) -> None:
         path = self._path(provider)
@@ -44,5 +50,8 @@ class WebSessionAuth:
         expires_at = token.get("expires_at")
         if not expires_at:
             return False
-        expiry = datetime.fromisoformat(expires_at)
+        try:
+            expiry = datetime.fromisoformat(expires_at)
+        except ValueError:
+            return True
         return datetime.now(timezone.utc) >= expiry
