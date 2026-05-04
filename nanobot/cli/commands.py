@@ -1738,10 +1738,10 @@ def _login_gemini_web() -> None:
     import asyncio
     from nanobot.providers.gemini_web_provider import GeminiWebProvider
     p = GeminiWebProvider()
-    asyncio.run(p.login(
+    p.login(
         print_fn=lambda s: console.print(s),
         prompt_fn=lambda s: typer.prompt(s),
-    ))
+    )
 
 
 @_register_login("github_copilot")

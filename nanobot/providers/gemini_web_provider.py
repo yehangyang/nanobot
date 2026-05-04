@@ -86,7 +86,7 @@ class GeminiWebProvider(WebSessionProvider):
             is_done=finish_reason is not None,
         )
 
-    async def login(
+    def login(
         self,
         print_fn: Callable[[str], None] | None = None,
         prompt_fn: Callable[[str], str] | None = None,
