@@ -412,6 +412,16 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         supports_tool_calls=False,
         default_api_base="https://claude.ai",
     ),
+    ProviderSpec(
+        name="gemini_web",
+        keywords=("gemini-web",),
+        env_key="",
+        display_name="Gemini (Web/OAuth)",
+        backend="web_session",
+        is_web=True,
+        supports_tool_calls=False,
+        default_api_base="https://generativelanguage.googleapis.com/v1beta/openai/",
+    ),
 
     # === Local deployment (matched by config key, NOT by api_base) =========
     # vLLM / any OpenAI-compatible local server
