@@ -132,7 +132,7 @@ Base class provides:
 | Internal API structure changed (missing fields) | Raise `WebProviderAPIChangedError`; log raw response; suggest filing an issue |
 | Rate limited / HTTP 429 | Read `retry-after` header (or fixed backoff); set `LLMResponse.retry_after`; existing retry logic handles it |
 | Network timeout | httpx timeout config; standard exception propagation |
-| Tool calls unsupported | Mark `supports_tool_calls=False` in `ProviderSpec`; fail fast with clear error rather than silent failure |
+| Tool calls unsupported | Add `supports_tool_calls: bool = True` to `ProviderSpec`; set `False` for web providers that lack function calling; base class raises `NotImplementedError` with clear message before sending the request |
 
 ---
 
