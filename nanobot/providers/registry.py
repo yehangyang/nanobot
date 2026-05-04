@@ -422,6 +422,36 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         supports_tool_calls=False,
         default_api_base="https://generativelanguage.googleapis.com/v1beta/openai/",
     ),
+    ProviderSpec(
+        name="kimi_web",
+        keywords=("kimi-web",),
+        env_key="",
+        display_name="Kimi (Web)",
+        backend="web_session",
+        is_web=True,
+        supports_tool_calls=False,
+        default_api_base="https://kimi.moonshot.cn",
+    ),
+    ProviderSpec(
+        name="doubao_web",
+        keywords=("doubao-web",),
+        env_key="",
+        display_name="Doubao (Web)",
+        backend="web_session",
+        is_web=True,
+        supports_tool_calls=False,
+        default_api_base="https://www.doubao.com",
+    ),
+    ProviderSpec(
+        name="qwen_web",
+        keywords=("qwen-web",),
+        env_key="",
+        display_name="Qwen (Web)",
+        backend="web_session",
+        is_web=True,
+        supports_tool_calls=False,
+        default_api_base="https://tongyi.aliyun.com",
+    ),
 
     # === Local deployment (matched by config key, NOT by api_base) =========
     # vLLM / any OpenAI-compatible local server
