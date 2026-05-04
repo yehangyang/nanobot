@@ -63,6 +63,12 @@ class ProviderSpec:
     # Provider supports cache_control on content blocks (e.g. Anthropic prompt caching)
     supports_prompt_caching: bool = False
 
+    # Provider is backed by a web UI session (cookie/OAuth), not an API key
+    is_web: bool = False
+
+    # Provider supports function/tool calling
+    supports_tool_calls: bool = True
+
     # How to inject the thinking on/off toggle into extra_body.
     # ""              — no extra_body needed (default)
     # "thinking_type" — {"thinking": {"type": "enabled"/"disabled"}}

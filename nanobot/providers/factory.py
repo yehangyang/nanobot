@@ -10,6 +10,24 @@ from nanobot.providers.base import GenerationSettings, LLMProvider
 from nanobot.providers.registry import find_by_name
 
 
+def _get_web_provider(name: str):
+    """Lazy-load a web provider class by registry name."""
+    _map = {
+        "deepseek_web": ("nanobot.providers.deepseek_web_provider", "DeepSeekWebProvider"),
+        "claude_web": ("nanobot.providers.claude_web_provider", "ClaudeWebProvider"),
+        "gemini_web": ("nanobot.providers.gemini_web_provider", "GeminiWebProvider"),
+        "kimi_web": ("nanobot.providers.kimi_web_provider", "KimiWebProvider"),
+        "doubao_web": ("nanobot.providers.doubao_web_provider", "DoubaoWebProvider"),
+        "qwen_web": ("nanobot.providers.qwen_web_provider", "QwenWebProvider"),
+    }
+    entry = _map.get(name)
+    if entry is None:
+        return None
+    from importlib import import_module
+    module = import_module(entry[0])
+    return getattr(module, entry[1])
+
+
 @dataclass(frozen=True)
 class ProviderSnapshot:
     provider: LLMProvider
@@ -31,7 +49,7 @@ def make_provider(config: Config) -> LLMProvider:
             raise ValueError("Azure OpenAI requires api_key and api_base in config.")
     elif backend == "openai_compat" and not model.startswith("bedrock/"):
         needs_key = not (p and p.api_key)
-        exempt = spec and (spec.is_oauth or spec.is_local or spec.is_direct)
+        exempt = spec and (spec.is_oauth or spec.is_local or spec.is_direct or spec.is_web)
         if needs_key and not exempt:
             raise ValueError(f"No API key configured for provider '{provider_name}'.")
 
@@ -71,6 +89,11 @@ def make_provider(config: Config) -> LLMProvider:
             profile=getattr(p, "profile", None) if p else None,
             extra_body=p.extra_body if p else None,
         )
+    elif backend == "web_session":
+        cls = _get_web_provider(provider_name)
+        if cls is None:
+            raise ValueError(f"No web provider implementation for '{provider_name}'.")
+        provider = cls(default_model=model)
     else:
         from nanobot.providers.openai_compat_provider import OpenAICompatProvider
 
