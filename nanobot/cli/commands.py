@@ -1555,12 +1555,15 @@ def provider_login(
 
 
 def _login_web_provider(provider_name: str) -> None:
-    """Generic cookie-paste login flow for web providers."""
+    """Login flow for web providers — Bearer token for DeepSeek, Cookie for others."""
+    if provider_name == "deepseek_web":
+        _login_deepseek_web()
+        return
+
     import datetime as _dt
     from nanobot.providers.web_session_auth import WebSessionAuth
 
     _display = {
-        "deepseek_web": ("chat.deepseek.com", "Network tab → find a chat request → copy the Cookie header"),
         "claude_web": ("claude.ai", "Network tab → find a chat request → copy the Cookie header"),
         "kimi_web": ("kimi.moonshot.cn", "Network tab → find a chat request → copy the Cookie header"),
         "doubao_web": ("www.doubao.com", "Network tab → find a chat request → copy the Cookie header"),
@@ -1590,6 +1593,45 @@ def _login_web_provider(provider_name: str) -> None:
     })
     console.print(f"[green]✓ Session saved for {provider_name.replace('_', '-')}[/green]")
     console.print(f"[dim]Stored at ~/.config/nanobot/web_sessions/{provider_name}.json[/dim]")
+
+
+def _login_deepseek_web() -> None:
+    """DeepSeek web login — requires Bearer token + Cookie from browser DevTools."""
+    import datetime as _dt
+    from nanobot.providers.web_session_auth import WebSessionAuth
+
+    console.print("[cyan]Steps:[/cyan]")
+    console.print("  1. Open [link=https://chat.deepseek.com]https://chat.deepseek.com[/link] and log in")
+    console.print("  2. Open DevTools (F12) → Network tab")
+    console.print("  3. Send any message in the chat")
+    console.print("  4. Find the [bold]completion[/bold] request (POST /api/v0/chat/completion)")
+    console.print("  5. Click it → Headers → Request Headers")
+    console.print("  6. Copy the [bold]Authorization[/bold] header value (starts with [bold]Bearer [/bold])")
+    console.print("  7. Also copy the [bold]Cookie[/bold] header value")
+    console.print()
+
+    bearer_raw = typer.prompt("Paste Authorization header value (e.g. Bearer xxxx...)")
+    bearer_raw = bearer_raw.strip()
+    if not bearer_raw:
+        console.print("[red]✗ No input provided.[/red]")
+        raise typer.Exit(1)
+    bearer = bearer_raw.removeprefix("Bearer ").strip()
+
+    cookie_raw = typer.prompt("Paste Cookie header value (press Enter to skip)")
+    cookie_raw = cookie_raw.strip()
+
+    expires_at = (
+        _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=30)
+    ).isoformat()
+
+    WebSessionAuth().save("deepseek_web", {
+        "bearer": bearer,
+        "cookie": cookie_raw,
+        "saved_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+        "expires_at": expires_at,
+    })
+    console.print("[green]✓ DeepSeek web session saved[/green]")
+    console.print("[dim]Stored at ~/.config/nanobot/web_sessions/deepseek_web.json[/dim]")
 
 
 @provider_app.command("logout")
