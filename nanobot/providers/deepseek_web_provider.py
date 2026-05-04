@@ -6,12 +6,17 @@ Run `nanobot provider login deepseek-web` to save your token.
 
 Protocol: DeepSeek's proprietary session-based API with PoW challenge per request.
 The PoW is solved via the official WASM module (deepseek_pow.wasm) using Node.js.
+
+Tool calling: implemented via prompt engineering since the web API has no native
+function-calling support. Tool definitions are injected into the system prompt,
+and <tool_call> JSON blocks in the response are parsed into ToolCallRequests.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
 import json
+import re
 import subprocess
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -20,7 +25,7 @@ from typing import Any
 import httpx
 from loguru import logger
 
-from nanobot.providers.base import LLMProvider, LLMResponse
+from nanobot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
 from nanobot.providers.openai_responses import iter_sse
 from nanobot.providers.web_session_auth import WebSessionAuth, WebSessionExpiredError, _DEFAULT_STORAGE_DIR
 
@@ -45,6 +50,133 @@ _STATIC_HEADERS = {
     "x-client-timezone-offset": "28800",
     "x-client-version": "2.0.0",
 }
+
+# Injected into the system prompt when tools are available.
+_TOOL_CALLING_INSTRUCTIONS = """
+You have access to tools. To call a tool, output a JSON block in this exact format:
+
+<tool_call>
+{"name": "tool_name", "arguments": {"arg1": "value1", "arg2": "value2"}}
+</tool_call>
+
+Rules:
+- Call exactly one tool per <tool_call> block.
+- You may call multiple tools sequentially in one response.
+- After outputting a <tool_call>, stop and wait — the result will be provided.
+- Only call tools that are listed below.
+- Do not fabricate tool results.
+
+Available tools:
+"""
+
+_TOOL_CALL_RE = re.compile(
+    r"<tool_call>\s*(\{.*?})\s*</tool_call>",
+    re.DOTALL,
+)
+
+
+def _format_tool_definitions(tools: list[dict[str, Any]]) -> str:
+    lines = []
+    for tool in tools:
+        fn = tool.get("function", {})
+        name = fn.get("name", "")
+        desc = fn.get("description", "")
+        params = fn.get("parameters", {})
+        props = params.get("properties", {})
+        required = set(params.get("required") or [])
+
+        param_parts = []
+        for pname, pdef in props.items():
+            ptype = pdef.get("type", "any")
+            pdesc = pdef.get("description", "")
+            req = " [required]" if pname in required else ""
+            param_parts.append(f"    {pname} ({ptype}){req}: {pdesc}")
+
+        param_text = "\n".join(param_parts) if param_parts else "    (no parameters)"
+        lines.append(f"- {name}: {desc}\n{param_text}")
+    return "\n".join(lines)
+
+
+def _extract_content(msg: dict[str, Any]) -> str:
+    content = msg.get("content") or ""
+    if isinstance(content, list):
+        return "\n".join(
+            part.get("text", "") for part in content if part.get("type") == "text"
+        )
+    return str(content)
+
+
+def _messages_to_prompt(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+) -> str:
+    """Convert the full messages array to a single formatted prompt string."""
+    parts: list[str] = []
+
+    # Collect system messages and prepend tool instructions if needed
+    system_texts = [_extract_content(m) for m in messages if m.get("role") == "system"]
+    system_text = "\n\n".join(system_texts)
+
+    if tools:
+        tool_text = _TOOL_CALLING_INSTRUCTIONS + _format_tool_definitions(tools)
+        system_text = (system_text + "\n\n" + tool_text).strip() if system_text else tool_text.strip()
+
+    if system_text:
+        parts.append(f"[System]\n{system_text}")
+
+    # Render conversation turns
+    for msg in messages:
+        role = msg.get("role")
+        if role == "system":
+            continue
+
+        if role == "user":
+            content = _extract_content(msg)
+            parts.append(f"[Human]\n{content}")
+
+        elif role == "assistant":
+            content = _extract_content(msg)
+            tool_calls = msg.get("tool_calls") or []
+            tc_blocks = []
+            for tc in tool_calls:
+                fn = tc.get("function", {})
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except json.JSONDecodeError:
+                    args = fn.get("arguments", {})
+                tc_blocks.append(
+                    f"<tool_call>\n{json.dumps({'name': fn.get('name'), 'arguments': args}, ensure_ascii=False)}\n</tool_call>"
+                )
+            assistant_text = content or ""
+            if tc_blocks:
+                assistant_text = (assistant_text + "\n" + "\n".join(tc_blocks)).strip()
+            parts.append(f"[Assistant]\n{assistant_text}")
+
+        elif role == "tool":
+            name = msg.get("name", "tool")
+            content = _extract_content(msg)
+            parts.append(f"[Tool result: {name}]\n{content}")
+
+    return "\n\n".join(parts)
+
+
+def _parse_tool_calls(text: str) -> tuple[str, list[ToolCallRequest]]:
+    """Extract <tool_call> blocks from response text. Returns (clean_text, tool_calls)."""
+    tool_calls: list[ToolCallRequest] = []
+    for i, match in enumerate(_TOOL_CALL_RE.finditer(text)):
+        raw = match.group(1).strip()
+        try:
+            data = json.loads(raw)
+            name = data.get("name", "")
+            arguments = data.get("arguments", {})
+            if not isinstance(arguments, dict):
+                arguments = {}
+            tool_calls.append(ToolCallRequest(id=f"call_{i}", name=name, arguments=arguments))
+        except json.JSONDecodeError:
+            logger.warning("DeepSeek web: failed to parse tool_call JSON: {}", raw[:200])
+
+    clean = _TOOL_CALL_RE.sub("", text).strip()
+    return clean, tool_calls
 
 
 def _auth_headers(bearer: str, cookie: str) -> dict[str, str]:
@@ -102,23 +234,26 @@ async def _create_session(headers: dict[str, str]) -> str:
         return r.json()["data"]["biz_data"]["chat_session"]["id"]
 
 
-def _extract_last_user_message(messages: list[dict[str, Any]]) -> str:
-    for msg in reversed(messages):
-        if msg.get("role") == "user":
-            content = msg.get("content", "")
-            return content if isinstance(content, str) else str(content)
-    return ""
-
-
 def _parse_deepseek_sse(event: dict[str, Any]) -> str | None:
     """Extract incremental text delta from DeepSeek's SSE event format.
 
-    Three relevant shapes:
-    - {"v": "text"}                                        streaming token
-    - {"p": "…/content", "o": "APPEND", "v": "text"}     first char append
-    - {"v": {"response": {…}}}                            initial setup — ignore
+    Four relevant shapes:
+    - {"v": {"response": {"fragments": [{"content": "初始文字"}]}}}   initial chars (first 1-2 chars)
+    - {"v": "text"}                                                    streaming token
+    - {"p": "…/content", "o": "APPEND", "v": "text"}                 first-char append
+    - {"v": {"response": {…}}}  with empty fragments                  setup — ignore
     """
     v = event.get("v")
+
+    # Initial response object — extract the first fragment's content (often contains first 1-2 chars)
+    if isinstance(v, dict):
+        response = v.get("response", {})
+        if response:
+            for frag in (response.get("fragments") or []):
+                if frag.get("type") == "RESPONSE":
+                    content = frag.get("content") or ""
+                    return content if content else None
+        return None
 
     # Simple streaming token: {"v": "text"}
     if isinstance(v, str):
@@ -128,17 +263,12 @@ def _parse_deepseek_sse(event: dict[str, Any]) -> str | None:
     if event.get("o") == "APPEND" and isinstance(v, str):
         return v
 
-    # {"p": "…/content", "o": "APPEND", "v": "text"} — same as above, caught already
-    # Ignore dicts (initial response setup, batch patches, etc.)
     return None
 
 
 def _is_finished(event: dict[str, Any]) -> bool:
-    """Return True when DeepSeek signals the stream is complete."""
-    # {"p": "response/status", "o": "SET", "v": "FINISHED"}
     if event.get("o") == "SET" and event.get("v") in ("FINISHED", "finished"):
         return True
-    # {"p": "response", "o": "BATCH", "v": [..., {"p": "quasi_status", "v": "FINISHED"}]}
     if event.get("o") == "BATCH":
         for patch in event.get("v") or []:
             if isinstance(patch, dict) and patch.get("v") in ("FINISHED", "finished"):
@@ -165,37 +295,31 @@ class DeepSeekWebProvider(LLMProvider):
     def _get_token(self) -> dict:
         token = self._auth.load("deepseek_web")
         if not token:
-            raise WebSessionExpiredError(
-                "Not logged in. Run: nanobot provider login deepseek-web"
-            )
+            raise WebSessionExpiredError("Not logged in. Run: nanobot provider login deepseek-web")
         if self._auth.is_expired(token):
-            raise WebSessionExpiredError(
-                "Session expired. Run: nanobot provider login deepseek-web"
-            )
+            raise WebSessionExpiredError("Session expired. Run: nanobot provider login deepseek-web")
         return token
 
     async def _do_request(
         self,
         messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
         on_content_delta: Callable[[str], Awaitable[None]] | None,
     ) -> LLMResponse:
         token = self._get_token()
         bearer = token.get("bearer", "")
         cookie = token.get("cookie", "")
         if not bearer:
-            raise WebSessionExpiredError(
-                "Missing bearer token. Run: nanobot provider login deepseek-web"
-            )
+            raise WebSessionExpiredError("Missing bearer token. Run: nanobot provider login deepseek-web")
 
         hdrs = _auth_headers(bearer, cookie)
 
-        # Parallelize session creation and PoW solving
         session_id, pow_hdr = await asyncio.gather(
             _create_session(hdrs),
             _get_pow_header(hdrs),
         )
 
-        prompt = _extract_last_user_message(messages)
+        prompt = _messages_to_prompt(messages, tools)
         request_headers = {**hdrs, "x-ds-pow-response": pow_hdr}
         body = {
             "chat_session_id": session_id,
@@ -208,33 +332,37 @@ class DeepSeekWebProvider(LLMProvider):
             "preempt": False,
         }
 
-        # Track accumulated content
         accumulated = ""
         finish_reason = "stop"
+        # Suppress streaming when tools are present — tool call blocks must be
+        # parsed from the complete response, and partial <tool_call> tags look messy.
+        effective_callback = on_content_delta if not tools else None
 
         timeout = httpx.Timeout(120.0, connect=30.0)
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             async with client.stream("POST", _CHAT_URL, headers=request_headers, json=body) as response:
                 if response.status_code == 401:
-                    raise WebSessionExpiredError(
-                        "Session expired. Run: nanobot provider login deepseek-web"
-                    )
+                    raise WebSessionExpiredError("Session expired. Run: nanobot provider login deepseek-web")
                 response.raise_for_status()
 
                 async for event in iter_sse(response):
                     if _is_finished(event):
                         break
-
-                    content = _parse_deepseek_sse(event)
-                    if content is None:
+                    delta = _parse_deepseek_sse(event)
+                    if delta is None:
                         continue
+                    accumulated += delta
+                    if effective_callback and delta:
+                        await effective_callback(delta)
 
-                    accumulated += content
-                    if on_content_delta and content:
-                        await on_content_delta(content)
+        clean_content, tool_calls = _parse_tool_calls(accumulated)
+
+        if tool_calls:
+            finish_reason = "tool_calls"
 
         return LLMResponse(
-            content=accumulated or None,
+            content=clean_content or None,
+            tool_calls=tool_calls,
             finish_reason=finish_reason,
         )
 
@@ -248,7 +376,7 @@ class DeepSeekWebProvider(LLMProvider):
         reasoning_effort: str | None = None,
         tool_choice: str | dict | None = None,
     ) -> LLMResponse:
-        return await self._do_request(messages, on_content_delta=None)
+        return await self._do_request(messages, tools, on_content_delta=None)
 
     async def chat_stream(
         self,
@@ -261,7 +389,7 @@ class DeepSeekWebProvider(LLMProvider):
         tool_choice: str | dict | None = None,
         on_content_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> LLMResponse:
-        return await self._do_request(messages, on_content_delta=on_content_delta)
+        return await self._do_request(messages, tools, on_content_delta=on_content_delta)
 
     def logout(self) -> None:
         self._auth.clear("deepseek_web")
