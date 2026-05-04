@@ -391,6 +391,18 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         backend="openai_compat",
         default_api_base="https://api.longcat.chat/openai/v1",
     ),
+    # === Web providers (session-based, no API key) =========================
+    ProviderSpec(
+        name="deepseek_web",
+        keywords=("deepseek-web",),
+        env_key="",
+        display_name="DeepSeek (Web)",
+        backend="web_session",
+        is_web=True,
+        supports_tool_calls=False,
+        default_api_base="https://chat.deepseek.com",
+    ),
+
     # === Local deployment (matched by config key, NOT by api_base) =========
     # vLLM / any OpenAI-compatible local server
     ProviderSpec(
