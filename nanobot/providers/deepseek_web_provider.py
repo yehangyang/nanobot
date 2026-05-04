@@ -111,37 +111,38 @@ def _extract_last_user_message(messages: list[dict[str, Any]]) -> str:
 
 
 def _parse_deepseek_sse(event: dict[str, Any]) -> str | None:
-    """Extract incremental text from DeepSeek's proprietary SSE event format."""
-    # Full response object: {"v": {"response": {"fragments": [{"content": "..."}]}}}
+    """Extract incremental text delta from DeepSeek's SSE event format.
+
+    Three relevant shapes:
+    - {"v": "text"}                                        streaming token
+    - {"p": "…/content", "o": "APPEND", "v": "text"}     first char append
+    - {"v": {"response": {…}}}                            initial setup — ignore
+    """
     v = event.get("v")
-    if isinstance(v, dict):
-        response = v.get("response", {})
-        fragments = response.get("fragments") or []
-        for frag in fragments:
-            if frag.get("type") == "RESPONSE":
-                return frag.get("content") or ""
 
-    # Patch operation: {"p": "response/fragments/0/content", "o": "SET", "v": "full_text"}
-    # We handle BATCH patches that update fragment content
-    p = event.get("p", "")
-    o = event.get("o", "")
-    if o == "SET" and "fragments" in p and "content" in p:
-        return str(event.get("v", ""))
+    # Simple streaming token: {"v": "text"}
+    if isinstance(v, str):
+        return v
 
+    # Explicit APPEND patch: {"p": "…", "o": "APPEND", "v": "text"}
+    if event.get("o") == "APPEND" and isinstance(v, str):
+        return v
+
+    # {"p": "…/content", "o": "APPEND", "v": "text"} — same as above, caught already
+    # Ignore dicts (initial response setup, batch patches, etc.)
     return None
 
 
 def _is_finished(event: dict[str, Any]) -> bool:
     """Return True when DeepSeek signals the stream is complete."""
-    p = event.get("p", "")
-    v = event.get("v")
-    if "status" in p and v in ("FINISHED", "finished"):
+    # {"p": "response/status", "o": "SET", "v": "FINISHED"}
+    if event.get("o") == "SET" and event.get("v") in ("FINISHED", "finished"):
         return True
-    # Also check full-object finished
-    if isinstance(event.get("v"), dict):
-        resp = event["v"].get("response", {})
-        if resp.get("status") in ("FINISHED", "finished"):
-            return True
+    # {"p": "response", "o": "BATCH", "v": [..., {"p": "quasi_status", "v": "FINISHED"}]}
+    if event.get("o") == "BATCH":
+        for patch in event.get("v") or []:
+            if isinstance(patch, dict) and patch.get("v") in ("FINISHED", "finished"):
+                return True
     return False
 
 
@@ -207,9 +208,8 @@ class DeepSeekWebProvider(LLMProvider):
             "preempt": False,
         }
 
-        # Track accumulated content — DeepSeek sends full content in patches
+        # Track accumulated content
         accumulated = ""
-        last_seen_content = ""
         finish_reason = "stop"
 
         timeout = httpx.Timeout(120.0, connect=30.0)
@@ -229,13 +229,9 @@ class DeepSeekWebProvider(LLMProvider):
                     if content is None:
                         continue
 
-                    # DeepSeek sends accumulated_content, compute delta
-                    if len(content) > len(last_seen_content):
-                        delta = content[len(last_seen_content):]
-                        last_seen_content = content
-                        accumulated += delta
-                        if on_content_delta and delta:
-                            await on_content_delta(delta)
+                    accumulated += content
+                    if on_content_delta and content:
+                        await on_content_delta(content)
 
         return LLMResponse(
             content=accumulated or None,
