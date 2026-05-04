@@ -1514,49 +1514,105 @@ def _register_logout(name: str):
     return decorator
 
 
-def _resolve_oauth_provider(provider: str):
-    """Resolve and validate an OAuth provider configuration."""
+def _resolve_auth_provider(provider: str):
+    """Resolve and validate an OAuth or web-session provider."""
     from nanobot.providers.registry import PROVIDERS
 
     key = provider.replace("-", "_")
-    spec = next((s for s in PROVIDERS if s.name == key and s.is_oauth), None)
+    spec = next((s for s in PROVIDERS if s.name == key and (s.is_oauth or s.is_web)), None)
     if not spec:
-        names = ", ".join(s.name.replace("_", "-") for s in PROVIDERS if s.is_oauth)
-        console.print(f"[red]Unknown OAuth provider: {provider}[/red]  Supported: {names}")
+        names = ", ".join(
+            s.name.replace("_", "-") for s in PROVIDERS if s.is_oauth or s.is_web
+        )
+        console.print(f"[red]Unknown provider: {provider}[/red]  Supported: {names}")
         raise typer.Exit(1)
     return spec
 
 
+_resolve_oauth_provider = _resolve_auth_provider
+
+
 @provider_app.command("login")
 def provider_login(
-    provider: str = typer.Argument(..., help="OAuth provider (e.g. 'openai-codex', 'github-copilot')"),
+    provider: str = typer.Argument(..., help="Provider name (e.g. 'deepseek-web', 'gemini-web', 'openai-codex')"),
 ):
-    """Authenticate with an OAuth provider."""
-    spec = _resolve_oauth_provider(provider)
+    """Authenticate with an OAuth or web-session provider."""
+    spec = _resolve_auth_provider(provider)
 
     handler = _LOGIN_HANDLERS.get(spec.name)
-    if not handler:
-        console.print(f"[red]Login not implemented for {spec.label}[/red]")
+    if handler:
+        console.print(f"{__logo__} Login - {spec.label}\n")
+        handler()
+        return
+
+    if spec.is_web:
+        console.print(f"{__logo__} Login - {spec.label}\n")
+        _login_web_provider(spec.name)
+        return
+
+    console.print(f"[red]Login not implemented for {spec.label}[/red]")
+    raise typer.Exit(1)
+
+
+def _login_web_provider(provider_name: str) -> None:
+    """Generic cookie-paste login flow for web providers."""
+    import datetime as _dt
+    from nanobot.providers.web_session_auth import WebSessionAuth
+
+    _display = {
+        "deepseek_web": ("chat.deepseek.com", "Network tab → find a chat request → copy the Cookie header"),
+        "claude_web": ("claude.ai", "Network tab → find a chat request → copy the Cookie header"),
+        "kimi_web": ("kimi.moonshot.cn", "Network tab → find a chat request → copy the Cookie header"),
+        "doubao_web": ("www.doubao.com", "Network tab → find a chat request → copy the Cookie header"),
+        "qwen_web": ("tongyi.aliyun.com", "Network tab → find a chat request → copy the Cookie header"),
+    }
+    url, hint = _display.get(provider_name, ("the provider website", "Network tab → copy the Cookie header"))
+
+    console.print("[cyan]Steps:[/cyan]")
+    console.print(f"  1. Open [link=https://{url}]https://{url}[/link] in your browser and log in")
+    console.print(f"  2. Open DevTools (F12) → {hint}")
+    console.print()
+
+    raw = typer.prompt("Paste full Cookie string")
+    raw = raw.strip()
+    if not raw:
+        console.print("[red]✗ No input provided.[/red]")
         raise typer.Exit(1)
 
-    console.print(f"{__logo__} OAuth Login - {spec.label}\n")
-    handler()
+    expires_at = (
+        _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=30)
+    ).isoformat()
+
+    WebSessionAuth().save(provider_name, {
+        "cookie": raw,
+        "saved_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+        "expires_at": expires_at,
+    })
+    console.print(f"[green]✓ Session saved for {provider_name.replace('_', '-')}[/green]")
+    console.print(f"[dim]Stored at ~/.config/nanobot/web_sessions/{provider_name}.json[/dim]")
 
 
 @provider_app.command("logout")
 def provider_logout(
-    provider: str = typer.Argument(..., help="OAuth provider (e.g. 'openai-codex', 'github-copilot')"),
+    provider: str = typer.Argument(..., help="Provider name (e.g. 'deepseek-web', 'gemini-web', 'openai-codex')"),
 ):
-    """Log out from an OAuth provider."""
-    spec = _resolve_oauth_provider(provider)
+    """Log out from an OAuth or web-session provider."""
+    spec = _resolve_auth_provider(provider)
 
     handler = _LOGOUT_HANDLERS.get(spec.name)
-    if not handler:
-        console.print(f"[red]Logout not implemented for {spec.label}[/red]")
-        raise typer.Exit(1)
+    if handler:
+        console.print(f"{__logo__} Logout - {spec.label}\n")
+        handler()
+        return
 
-    console.print(f"{__logo__} OAuth Logout - {spec.label}\n")
-    handler()
+    if spec.is_web:
+        from nanobot.providers.web_session_auth import WebSessionAuth
+        WebSessionAuth().clear(spec.name)
+        console.print(f"[green]✓ Logged out from {spec.label}[/green]")
+        return
+
+    console.print(f"[red]Logout not implemented for {spec.label}[/red]")
+    raise typer.Exit(1)
 
 
 @_register_login("openai_codex")
@@ -1633,6 +1689,17 @@ def _delete_oauth_files(token_path: Path, provider_label: str) -> None:
             console.print(f"[dim]Removed: {path}[/dim]")
     for path, exc in skipped:
         console.print(f"[yellow]! Could not remove {path}: {exc}[/yellow]")
+
+
+@_register_login("gemini_web")
+def _login_gemini_web() -> None:
+    import asyncio
+    from nanobot.providers.gemini_web_provider import GeminiWebProvider
+    p = GeminiWebProvider()
+    asyncio.run(p.login(
+        print_fn=lambda s: console.print(s),
+        prompt_fn=lambda s: typer.prompt(s),
+    ))
 
 
 @_register_login("github_copilot")

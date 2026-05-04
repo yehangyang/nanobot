@@ -276,7 +276,7 @@ def test_provider_logout_rejects_unknown_provider():
     result = runner.invoke(app, ["provider", "logout", "not-a-real-provider"])
 
     assert result.exit_code == 1
-    assert "Unknown OAuth provider" in result.stdout
+    assert "Unknown provider" in result.stdout
 
 
 def test_provider_logout_paths_resolve_to_expected_files():
@@ -300,7 +300,7 @@ def test_provider_login_rejects_unknown_provider():
     result = runner.invoke(app, ["provider", "login", "not-a-real-provider"])
 
     assert result.exit_code == 1
-    assert "Unknown OAuth provider" in result.stdout
+    assert "Unknown provider" in result.stdout
 
 
 def test_config_matches_explicit_ollama_prefix_without_api_key():
