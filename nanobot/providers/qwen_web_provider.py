@@ -6,8 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from nanobot.providers.web_base_provider import WebSessionProvider, WebSSEChunk
-
-_DEFAULT_STORAGE_DIR = Path.home() / ".config" / "nanobot" / "web_sessions"
+from nanobot.providers.web_session_auth import _DEFAULT_STORAGE_DIR
 _API_URL = "https://tongyi.aliyun.com/api/chat/stream"  # Verify via DevTools
 _DEFAULT_MODEL = "qwen-web/qwen-max"
 

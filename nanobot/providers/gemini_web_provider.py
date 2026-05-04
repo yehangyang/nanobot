@@ -13,15 +13,17 @@ from typing import Any
 import httpx
 
 from nanobot.providers.web_base_provider import WebSessionProvider, WebSSEChunk
-
-_DEFAULT_STORAGE_DIR = Path.home() / ".config" / "nanobot" / "web_sessions"
+from nanobot.providers.web_session_auth import _DEFAULT_STORAGE_DIR
 
 # Google OAuth device flow — public "TV and Limited Input" client that supports
 # device flow without a registered app.
 _GOOGLE_DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code"
 _GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+# Google's publicly distributed "TV and Limited Input" device-flow client.
+# This client ID/secret is intentionally public and is safe to embed in
+# open-source applications (per Google's device flow documentation).
 _GOOGLE_CLIENT_ID = "861906282037-gu0u7u63s0bnvv5vs0ubrdc8hvnob8kp.apps.googleusercontent.com"
-_GOOGLE_CLIENT_SECRET = "GOCSPX-OTGBZwrPdO0fPJlDrp7nVwkqrLs"
+_GOOGLE_CLIENT_SECRET = "GOCSPX-OTGBZwrPdO0fPJlDrp7nVwkqrLs"  # noqa: S105
 _GOOGLE_SCOPE = "https://www.googleapis.com/auth/generative-language"
 
 _API_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"

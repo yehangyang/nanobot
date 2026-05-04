@@ -49,6 +49,8 @@ agents:
 Cookie sessions expire in 7–30 days. When your session expires, nanobot will
 print a message with the exact login command to re-authenticate.
 
+**Gemini:** OAuth access tokens expire in 1 hour. Re-run `nanobot provider login gemini-web` to refresh.
+
 ## Logout
 
 ```bash

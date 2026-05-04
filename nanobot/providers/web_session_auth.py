@@ -28,7 +28,7 @@ class WebSessionAuth:
             return None
         try:
             return json.loads(path.read_text())
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, OSError):
             return None
 
     def save(self, provider: str, token: dict) -> None:

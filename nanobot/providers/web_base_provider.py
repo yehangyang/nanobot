@@ -13,9 +13,7 @@ from loguru import logger
 
 from nanobot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
 from nanobot.providers.openai_responses import iter_sse
-from nanobot.providers.web_session_auth import WebSessionAuth, WebSessionExpiredError
-
-_DEFAULT_STORAGE_DIR = Path.home() / ".config" / "nanobot" / "web_sessions"
+from nanobot.providers.web_session_auth import WebSessionAuth, WebSessionExpiredError, _DEFAULT_STORAGE_DIR
 
 
 @dataclass

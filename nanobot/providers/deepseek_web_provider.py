@@ -6,8 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from nanobot.providers.web_base_provider import WebSessionProvider, WebSSEChunk
-
-_DEFAULT_STORAGE_DIR = Path.home() / ".config" / "nanobot" / "web_sessions"
+from nanobot.providers.web_session_auth import _DEFAULT_STORAGE_DIR
 
 # Endpoint discovered via browser DevTools at chat.deepseek.com.
 # Verify and update if the API changes.
