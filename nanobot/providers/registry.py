@@ -402,6 +402,16 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         supports_tool_calls=False,
         default_api_base="https://chat.deepseek.com",
     ),
+    ProviderSpec(
+        name="claude_web",
+        keywords=("claude-web",),
+        env_key="",
+        display_name="Claude (Web)",
+        backend="web_session",
+        is_web=True,
+        supports_tool_calls=False,
+        default_api_base="https://claude.ai",
+    ),
 
     # === Local deployment (matched by config key, NOT by api_base) =========
     # vLLM / any OpenAI-compatible local server
