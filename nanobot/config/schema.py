@@ -162,6 +162,12 @@ class ProvidersConfig(Base):
     openai_codex: ProviderConfig = Field(default_factory=ProviderConfig, exclude=True)  # OpenAI Codex (OAuth)
     github_copilot: ProviderConfig = Field(default_factory=ProviderConfig, exclude=True)  # Github Copilot (OAuth)
     qianfan: ProviderConfig = Field(default_factory=ProviderConfig)  # Qianfan (百度千帆)
+    deepseek_web: ProviderConfig = Field(default_factory=ProviderConfig, exclude=True)  # DeepSeek (Web session)
+    claude_web: ProviderConfig = Field(default_factory=ProviderConfig, exclude=True)  # Claude.ai (Web session)
+    gemini_web: ProviderConfig = Field(default_factory=ProviderConfig, exclude=True)  # Gemini (Web/OAuth)
+    kimi_web: ProviderConfig = Field(default_factory=ProviderConfig, exclude=True)  # Kimi (Web session)
+    doubao_web: ProviderConfig = Field(default_factory=ProviderConfig, exclude=True)  # Doubao (Web session)
+    qwen_web: ProviderConfig = Field(default_factory=ProviderConfig, exclude=True)  # Qwen (Web session)
 
 
 class HeartbeatConfig(Base):
@@ -299,14 +305,14 @@ class Config(BaseSettings):
         for spec in PROVIDERS:
             p = getattr(self.providers, spec.name, None)
             if p and model_prefix and normalized_prefix == spec.name:
-                if spec.is_oauth or spec.is_local or spec.is_direct or p.api_key:
+                if spec.is_oauth or spec.is_local or spec.is_direct or spec.is_web or p.api_key:
                     return p, spec.name
 
         # Match by keyword (order follows PROVIDERS registry)
         for spec in PROVIDERS:
             p = getattr(self.providers, spec.name, None)
             if p and any(_kw_matches(kw) for kw in spec.keywords):
-                if spec.is_oauth or spec.is_local or spec.is_direct or p.api_key:
+                if spec.is_oauth or spec.is_local or spec.is_direct or spec.is_web or p.api_key:
                     return p, spec.name
 
         # Fallback: configured local providers can route models without
